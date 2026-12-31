@@ -4,7 +4,7 @@ import wave
 import numpy as np
 import pytest
 
-from audio2tab import tab
+from audio2tab import play, tab
 from audio2tab.audio import seconds
 from audio2tab.pipeline import run
 
@@ -64,3 +64,51 @@ def test_web(square_wav):
     r = client.post("/tab", data={"audio": (io.BytesIO(square_wav.read_bytes()), "a.wav"),
                                   "stem": "none", "bpm": "120"})
     assert r.status_code == 200 and r.json["notes"] >= 14
+
+
+@pytest.mark.parametrize("division", [3, 4, 6, 8])
+@pytest.mark.parametrize("tuning", tab.TUNINGS)
+def test_parse_reads_back_render(tuning, division):
+    strings = tab.TUNINGS[tuning]
+    events = [(i * 2, [p]) for i, p in enumerate(PHRASE * 3)] + [(100, [52, 59, 64])]
+    found, steps = play.parse(tab.render(tab.finger(events, strings), strings, division))
+    assert found == division
+    assert [(i, s["pitches"]) for i, s in enumerate(steps) if s["pitches"]] == events
+
+
+def test_parse_accepts_hand_edits():
+    strings = tab.TUNINGS["standard"]
+    text = tab.render([(0, ((5, 9),)), (1, ((5, 12),)), (2, ((4, 9),))], strings)
+    edited = text.replace("E|9-12-", "E|1112-").replace("B|-----9-", "B|-----8-")
+    assert edited != text
+    assert [s["pitches"] for s in play.parse(edited)[1][:3]] == [[75], [76], [67]]
+    with pytest.raises(ValueError, match="longueur"):
+        play.parse(text.replace("E|9-", "E|9--", 1))
+    with pytest.raises(ValueError):
+        play.parse("pas une tab")
+
+
+def test_played_tab_is_transcribed_back(square_wav, tmp_path):
+    from scipy.io import wavfile
+    strings = tab.TUNINGS["standard"]
+    text = tab.render(tab.finger([(i, [p]) for i, p in enumerate(PHRASE)], strings), strings)
+    _, steps = play.mix(text, tmp_path / "mix.wav", bpm=120, original=square_wav)
+    rate, data = wavfile.read(tmp_path / "mix.wav")
+    assert np.abs(data[:, 1]).max() > 1000  # original on the right
+    wavfile.write(tmp_path / "left.wav", rate, data[:, 0])
+    _, _, notes = run(tmp_path / "left.wav", stem=None, bpm=120)
+    hits = sum(any(n.pitch == s["pitches"][0] and abs(n.start - s["time"]) < 0.05 for n in notes)
+               for s in steps if s["pitches"])
+    assert hits >= 14
+
+
+def test_player_page(tmp_path):
+    from audio2tab.web import create_app
+    path = tmp_path / "a.tab.txt"
+    path.write_text("120 BPM\n" + tab.render([(0, ((5, 3),))], tab.TUNINGS["standard"]))
+    client = create_app(tab_file=path).test_client()
+    assert client.get("/play").status_code == 200
+    text = client.get("/play/initial").json["tab"]
+    r = client.post("/play/render", data={"tab": text})
+    assert r.status_code == 200 and r.json["notes"] == 1 and r.json["bpm"] == 120
+    assert client.post("/play/render", data={"tab": "rien", "bpm": "120"}).status_code == 400

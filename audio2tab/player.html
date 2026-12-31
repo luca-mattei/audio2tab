@@ -1,0 +1,124 @@
+<!doctype html><html lang="fr"><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>audio2tab : écouter</title>
+<style>
+body{font:16px system-ui;max-width:960px;margin:auto;padding:24px 16px;background:#141414;color:#eee}
+form,.bar{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px;margin-bottom:16px}
+label{display:grid;gap:4px;font-size:14px;color:#bbb}
+input,select,button{font:inherit;padding:10px;border-radius:6px;border:1px solid #555;background:#222;color:#eee;min-width:0}
+input[type=range]{padding:10px 0}
+button{background:#eee;color:#111;cursor:pointer}button:disabled{opacity:.5;cursor:default}
+a{color:#9cf}#s{min-height:1.4em}
+#box{position:relative;overflow-x:auto;border:1px solid #444;border-radius:6px;padding:12px}
+#in{position:relative;font:14px/20px ui-monospace,monospace;width:max-content;min-width:100%}
+#tab{display:block;font:inherit;padding:0;border:0;border-radius:0;background:none;color:inherit;resize:none;outline:0;
+overflow:hidden;white-space:pre;position:relative}
+#cur{position:absolute;background:#2f6f4f;border-radius:3px;display:none}
+</style>
+<h1>Écouter une tablature</h1><p><a href="./">← Transcrire un morceau</a></p>
+<form id="f">
+<label>Tablature (.txt)<input type="file" id="tabfile" accept=".txt,text/plain"></label>
+<label>Original, facultatif<input type="file" name="audio" accept="audio/*"></label>
+<label>Début dans l'original<input name="start" placeholder="1:15"></label>
+<label>BPM<input name="bpm" inputmode="decimal" placeholder="lu dans la tab"></label>
+<label>Octave du son<select name="octave"><option value="0">Comme la guitare</option>
+<option value="1">Une octave plus haut</option><option value="-1">Une octave plus bas</option></select></label>
+</form>
+<div class="bar">
+<button id="play">Lire</button>
+<label>Vitesse <span id="sv">100 %</span><input type="range" id="speed" min="25" max="100" step="5" value="100"></label>
+<label>Volume tab<input type="range" id="vt" min="0" max="100" value="80"></label>
+<label>Volume original<input type="range" id="vo" min="0" max="100" value="80"></label>
+<label>Boucle, de la mesure<input type="number" id="from" min="1" placeholder="début"></label>
+<label>à la mesure<input type="number" id="to" min="1" placeholder="fin"></label>
+</div>
+<p id="s" role="status"></p>
+<div id="box"><div id="in"><div id="cur"></div>
+<textarea id="tab" spellcheck="false" wrap="off" aria-label="Tablature" placeholder="Colle une tablature ici ou ouvre un fichier"></textarea></div></div>
+<p>Espace : lecture / pause. Flèches ← → : mesure précédente / suivante. Clique sur une note pour jouer à partir d'elle. Tu peux corriger la tab ici : remplace les caractères sans décaler la ligne
+(<code>9-</code> devient <code>11</code>). <a id="save" href="#">Enregistrer la tab corrigée</a></p>
+<script>
+const $=id=>document.getElementById(id),f=$('f'),tab=$('tab'),cur=$('cur'),audio=new Audio();
+let steps=[],stale=true,url,ctx,gt,go,name='tab.tab.txt',seek=0,busy=false,free=false,typing=false;
+audio.preservesPitch=true;
+const say=x=>$('s').textContent=x;
+const fit=()=>{const l=tab.value.split('\n');tab.rows=Math.max(8,l.length);
+  tab.style.width=Math.max(40,...l.map(x=>x.length))+1+'ch'};
+const changed=()=>{stale=true;if(!audio.paused)audio.pause()};
+tab.oninput=()=>{typing=true;fit();changed()};f.onchange=e=>{changed();if(e.target.name==='audio')$('play').focus()};f.onsubmit=e=>e.preventDefault();
+$('tabfile').onchange=async e=>{const x=e.target.files[0];if(!x)return;$('play').focus();name=x.name;tab.value=await x.text();
+  f.bpm.value='';seek=0;fit();changed()};
+const vol=()=>{if(gt){gt.gain.value=$('vt').value/100;go.gain.value=$('vo').value/100}};
+$('vt').oninput=$('vo').oninput=vol;
+$('speed').oninput=e=>{audio.playbackRate=e.target.value/100;$('sv').textContent=e.target.value+' %'};
+// left channel = tab, right channel = original: one file, so they cannot drift apart
+function graph(){ctx=new AudioContext();const src=ctx.createMediaElementSource(audio),sp=ctx.createChannelSplitter(2);
+  gt=ctx.createGain();go=ctx.createGain();
+  // mono gains into the default stereo destination: both are heard in both ears
+  src.connect(sp);sp.connect(gt,0);sp.connect(go,1);gt.connect(ctx.destination);go.connect(ctx.destination);vol()}
+async function render(){
+  say('Préparation du son…');const d=new FormData(f);d.append('tab',tab.value);
+  const r=await fetch('play/render',{method:'POST',body:d}),j=await r.json();if(!r.ok)throw Error(j.error);
+  steps=j.steps;const b=Uint8Array.from(atob(j.wav),c=>c.charCodeAt(0));
+  if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(new Blob([b],{type:'audio/wav'}));
+  audio.src=url;audio.playbackRate=$('speed').value/100;
+  await new Promise((ok,no)=>{audio.onloadedmetadata=ok;audio.onerror=()=>no(Error('son illisible'))});
+  stale=false;say(`${j.notes} notes, ${j.bpm} BPM${j.original?', original chargé':''}.`)}
+const loop=()=>{const a=+$('from').value,b=+$('to').value;if(!a&&!b)return null;
+  const first=steps.find(s=>s.bar>=(a||1)),after=steps.find(s=>s.bar>(b||Infinity));
+  if(!first||(b&&b<a))return null;return[first.time,after?after.time:audio.duration]};
+function tick(){
+  const l=loop();
+  if(l&&!audio.paused){const out=audio.currentTime>=l[1]-.01||audio.currentTime<l[0]-.05;
+    if(!out)free=false;else if(!free)audio.currentTime=l[0]}
+  show(audio.currentTime);if(!audio.paused)requestAnimationFrame(tick)}
+function show(t){let i=steps.findIndex(s=>s.time>t+.001);i=i<0?steps.length-1:Math.max(0,i-1);const s=steps[i];if(!s)return;
+  let n=0;const l=tab.value.split('\n');while(l[s.line+n]&&l[s.line+n].includes('|'))n++;
+  cur.style.cssText=`display:block;left:${s.col}ch;top:${s.line*20}px;width:${s.width}ch;height:${n*20}px`;
+  if(!audio.paused){const r=cur.getBoundingClientRect();
+    if(r.bottom>innerHeight||r.top<0)cur.scrollIntoView({block:'center',inline:'nearest'})}}
+// a jump out of the loop suspends it until playback enters it again
+function go_to(s){const l=loop();free=!!l&&(s.time<l[0]-.05||s.time>=l[1]-.01);
+  audio.currentTime=seek=s.time+.001;show(seek)}
+// at(): where to start, read once the steps match the text; returns undefined to stay put
+async function start(at,play=true){
+  if(busy)return;busy=true;typing=false;$('play').disabled=true;
+  try{if(play){if(!ctx)graph();await ctx.resume()}
+    if(stale){await render();audio.currentTime=Math.min(seek,audio.duration)}
+    const s=at&&at();
+    if(s)go_to(s);else if(play&&audio.ended)audio.currentTime=0;
+    if(play)await audio.play()}
+  catch(x){say('Erreur : '+x.message)}
+  busy=false;$('play').disabled=false}
+const toggle=()=>audio.paused?start():audio.pause();
+$('play').onclick=toggle;
+$('from').oninput=$('to').oninput=()=>free=false;
+// left / right: start of the previous / next bar, playing or not
+const bar=d=>start(()=>{const t=audio.currentTime,now=steps.findLast(s=>s.time<=t+.002)||steps[0];
+  return steps.find(s=>s.bar===Math.max(1,now.bar+d))},false);
+addEventListener('keydown',e=>{const d={ArrowLeft:-1,ArrowRight:1}[e.key];
+  if(!d||e.ctrlKey||e.altKey||e.metaKey||e.shiftKey||e.target.matches('input')||e.target===tab&&typing)return;
+  e.preventDefault();bar(d)});
+// sliders use the arrows too: give them back once the mouse lets go
+document.querySelectorAll('input[type=range]').forEach(x=>x.onpointerup=()=>x.blur());
+// buttons and file pickers keep their own use of the space bar
+addEventListener('keydown',e=>{if(e.code!=='Space'||e.ctrlKey||e.altKey||e.metaKey||
+  e.target.matches('button,input[type=file]'))return;e.preventDefault();if(!e.repeat)toggle()});
+audio.onplay=()=>{$('play').textContent='Pause';tick()};
+audio.onpause=()=>{$('play').textContent='Lire';seek=audio.ended?0:audio.currentTime};
+audio.onended=()=>{const l=loop();if(l){audio.currentTime=l[0];audio.play()}else{seek=0;$('play').textContent='Lire'}};
+// click a note: play from it. Click elsewhere in a bar: only move there
+tab.onclick=e=>{typing=false;if(tab.selectionStart!==tab.selectionEnd)return;
+  const r=tab.getBoundingClientRect(),line=Math.floor((e.clientY-r.top)/20),
+    col=(e.clientX-r.left)/(r.width/parseInt(tab.style.width)),text=tab.value.split('\n');
+  if(!text[line]?.includes('|'))return;
+  let top=line;while(text[top-1]?.includes('|'))top--;
+  const at=()=>steps.find(s=>s.line===top&&col>=s.col&&col<s.col+s.width);
+  if(/\d/.test(text[line].slice(Math.max(0,Math.floor(col)-1),Math.floor(col)+1)))start(at);
+  else if(!stale){const s=at();if(s)go_to(s)}};
+$('save').onclick=e=>{e.preventDefault();const a=document.createElement('a');
+  a.href=URL.createObjectURL(new Blob([tab.value],{type:'text/plain'}));a.download=name;a.click()};
+(async()=>{const sent=sessionStorage.getItem('tab');let j;
+  if(sent){j=JSON.parse(sent);sessionStorage.removeItem('tab')}else j=await(await fetch('play/initial')).json();
+  if(j.tab){tab.value=j.tab;f.bpm.value=j.bpm||'';f.start.value=j.start||'';f.octave.value=j.octave||0;name=j.name||name;
+    if(j.original)say('Original chargé : '+j.original)}fit()})();
+</script></html>
