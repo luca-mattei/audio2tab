@@ -102,13 +102,15 @@ def test_played_tab_is_transcribed_back(square_wav, tmp_path):
     assert hits >= 14
 
 
-def test_player_page(tmp_path):
+def test_player_page(square_wav, tmp_path):
     from audio2tab.web import create_app
     path = tmp_path / "a.tab.txt"
     path.write_text("120 BPM\n" + tab.render([(0, ((5, 3),))], tab.TUNINGS["standard"]))
-    client = create_app(tab_file=path).test_client()
+    client = create_app(tab_file=path, original=square_wav).test_client()
     assert client.get("/play").status_code == 200
     text = client.get("/play/initial").json["tab"]
     r = client.post("/play/render", data={"tab": text})
     assert r.status_code == 200 and r.json["notes"] == 1 and r.json["bpm"] == 120
+    assert not r.json["original"]  # another tab must not be compared with the prefilled audio
+    assert client.post("/play/render", data={"tab": text, "preset": "1"}).json["original"]
     assert client.post("/play/render", data={"tab": "rien", "bpm": "120"}).status_code == 400

@@ -94,7 +94,9 @@ def create_app(tab_file=None, original=None, start=0, bpm=None, octave=0):
         form = request.form
         try:
             with tempfile.TemporaryDirectory() as tmp:
-                source, wav = original, Path(tmp) / "mix.wav"
+                # the prefilled original only goes with the prefilled tab
+                source = original if form.get("preset") else None
+                wav = Path(tmp) / "mix.wav"
                 if request.files.get("audio"):
                     source = Path(tmp) / "input"
                     request.files["audio"].save(source)

@@ -38,7 +38,7 @@ overflow:hidden;white-space:pre;position:relative}
 (<code>9-</code> devient <code>11</code>). <a id="save" href="#">Enregistrer la tab corrigée</a></p>
 <script>
 const $=id=>document.getElementById(id),f=$('f'),tab=$('tab'),cur=$('cur'),audio=new Audio();
-let steps=[],stale=true,url,ctx,gt,go,name='tab.tab.txt',seek=0,busy=false,free=false,typing=false;
+let steps=[],stale=true,url,ctx,gt,go,name='tab.tab.txt',seek=0,busy=false,free=false,typing=false,preset=false;
 audio.preservesPitch=true;
 const say=x=>$('s').textContent=x;
 const fit=()=>{const l=tab.value.split('\n');tab.rows=Math.max(8,l.length);
@@ -46,7 +46,7 @@ const fit=()=>{const l=tab.value.split('\n');tab.rows=Math.max(8,l.length);
 const changed=()=>{stale=true;if(!audio.paused)audio.pause()};
 tab.oninput=()=>{typing=true;fit();changed()};f.onchange=e=>{changed();if(e.target.name==='audio')$('play').focus()};f.onsubmit=e=>e.preventDefault();
 $('tabfile').onchange=async e=>{const x=e.target.files[0];if(!x)return;$('play').focus();name=x.name;tab.value=await x.text();
-  f.bpm.value='';seek=0;fit();changed()};
+  f.bpm.value='';preset=false;seek=0;fit();changed()};
 const vol=()=>{if(gt){gt.gain.value=$('vt').value/100;go.gain.value=$('vo').value/100}};
 $('vt').oninput=$('vo').oninput=vol;
 $('speed').oninput=e=>{audio.playbackRate=e.target.value/100;$('sv').textContent=e.target.value+' %'};
@@ -56,7 +56,7 @@ function graph(){ctx=new AudioContext();const src=ctx.createMediaElementSource(a
   // mono gains into the default stereo destination: both are heard in both ears
   src.connect(sp);sp.connect(gt,0);sp.connect(go,1);gt.connect(ctx.destination);go.connect(ctx.destination);vol()}
 async function render(){
-  say('Préparation du son…');const d=new FormData(f);d.append('tab',tab.value);
+  say('Préparation du son…');const d=new FormData(f);d.append('tab',tab.value);if(preset)d.append('preset','1');
   const r=await fetch('play/render',{method:'POST',body:d}),j=await r.json();if(!r.ok)throw Error(j.error);
   steps=j.steps;const b=Uint8Array.from(atob(j.wav),c=>c.charCodeAt(0));
   if(url)URL.revokeObjectURL(url);url=URL.createObjectURL(new Blob([b],{type:'audio/wav'}));
@@ -120,5 +120,5 @@ $('save').onclick=e=>{e.preventDefault();const a=document.createElement('a');
 (async()=>{const sent=sessionStorage.getItem('tab');let j;
   if(sent){j=JSON.parse(sent);sessionStorage.removeItem('tab')}else j=await(await fetch('play/initial')).json();
   if(j.tab){tab.value=j.tab;f.bpm.value=j.bpm||'';f.start.value=j.start||'';f.octave.value=j.octave||0;name=j.name||name;
-    if(j.original)say('Original chargé : '+j.original)}fit()})();
+    preset=!!j.original;if(preset)say('Original chargé : '+j.original)}fit()})();
 </script></html>
